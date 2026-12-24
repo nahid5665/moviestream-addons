@@ -605,7 +605,33 @@ module.exports = async function (type, tmdbId, season, episode) {
     }
   }
 
+  async function proxyPlay(cfg, subjectId, isTv, season, episode) {
+    var se = isTv ? (season > 0 ? season : 1) : 0;
+    var ep = isTv ? (episode > 0 ? episode : 1) : 0;
+    var url = "https://moviestream-addons.vercel.app/api/play?subjectId=" + enc(subjectId) +
+      "&se=" + se + "&ep=" + ep + "&tv=" + (isTv ? "1" : "0");
+    try {
+      var r = await fetch(url, {
+        headers: { "Accept": "application/json", "User-Agent": "MovieStream-Addon" },
+        signal: makeSignal(cfg.timeoutMs || 15000)
+      });
+      if (!r || !r.ok) return [];
+      var j = await r.json();
+      if (!j || !j.ok || !j.data) return [];
+      var webUA = cfg.webUserAgent ||
+        "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36";
+      var pageUrl = j.pageUrl || ("https://movieboxhd.net/play/" + (j.detailPath || "") + "?id=" + enc(subjectId));
+      return parseH5Streams({ data: j.data }, webUA, pageUrl);
+    } catch (e) {
+      return [];
+    }
+  }
+
   async function h5Play(cfg, subjectId, isTv, season, episode, domains) {
+    // Server-side proxy first: works in any runtime (no forbidden Referer header).
+    var viaProxy = await proxyPlay(cfg, subjectId, isTv, season, episode);
+    if (viaProxy && viaProxy.length) return viaProxy;
+
     var webUA = cfg.webUserAgent ||
       "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36";
     var list = (cfg.webDomains && cfg.webDomains.length) ? cfg.webDomains : domains;
