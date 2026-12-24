@@ -27,5 +27,18 @@
   "deviceId": "00000000-0000-0000-0000-000000000000",
   "gaid": "00000000-0000-0000-0000-000000000000",
   "referer": "https://movieboxhd.net/",
+  "webDomains": [
+    "https://movieboxhd.net",
+    "https://123moviesfree.club",
+    "https://netnaija.film",
+    "https://h5-api.aoneroom.com"
+  ],
+  "osVersion": "14",
+  "installChannel": "ps",
+  "installStore": "ps",
+  "brand": "Redmi",
+  "model": "22101316G",
+  "region": "IN",
+  "timezone": "Asia/Calcutta",
   "timeoutMs": 15000
 }
