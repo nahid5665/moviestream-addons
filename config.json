@@ -1,0 +1,31 @@
+{
+  "hosts": [
+    "https://api6.aoneroom.com",
+    "https://api3.aoneroom.com",
+    "https://api5.aoneroom.com",
+    "https://api4.aoneroom.com",
+    "https://api4sg.aoneroom.com",
+    "https://api.inmoviebox.com",
+    "https://api7.aoneroom.com",
+    "https://apii.inmoviebox.com"
+  ],
+  "rankingHost": "https://apig.inmoviebox.com",
+  "gslbUrl": "https://gslb.shalltry.com/gslb/domain/convert",
+  "h5Api": "https://h5-api.aoneroom.com",
+  "playServer": "https://play.88player.top/",
+  "tmdbKey": "b911e74a3d17f8b87b908346ee2881ab",
+  "secretKeyB64": "NzZpUmwwN3MweFNOOWpxbUVXQXQ3OUVCSlp1bElRSXNWNjRGWnIyTw==",
+  "secretKeyAltB64": "WHFuMm5uTzQxL0w5Mm8xaXVYaFNMSFRiWHZZNFo1Wlo2Mm04bVNMQQ==",
+  "clientPackage": "com.community.oneroom",
+  "clientVersionName": "4.0.04.1112.03",
+  "clientVersionCode": 50020134,
+  "cronetVersion": "145.0.7582.0",
+  "spCode": "21403",
+  "playMode": "2",
+  "userAgent": "com.community.oneroom/50020134 (Linux; U; Android 14; en_IN; Pixel 8; Build/UD1A.230803.041; Cronet/145.0.7582.0)",
+  "webUserAgent": "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36",
+  "deviceId": "00000000-0000-0000-0000-000000000000",
+  "gaid": "00000000-0000-0000-0000-000000000000",
+  "referer": "https://movieboxhd.net/",
+  "timeoutMs": 15000
+}

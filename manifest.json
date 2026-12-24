@@ -1,0 +1,18 @@
+{
+  "id": "com.moviestream.addons",
+  "name": "MovieStream Addons",
+  "version": "1.0.0",
+  "description": "MovieBox / OneRoom (.js) addon for MovieStream APK. Fetches fresh signed stream URLs at play time; stores no video links.",
+  "resources": ["stream"],
+  "types": ["movie", "series"],
+  "idPrefixes": ["tmdb:"],
+  "addons": [
+    {
+      "id": "com.moviestream.moviestream",
+      "name": "MovieStream (MovieBox)",
+      "version": "1.0.0",
+      "url": "https://cdn.jsdelivr.net/gh/nahid5665/moviestream-addons@main/addons/moviestream.js",
+      "configUrl": "https://cdn.jsdelivr.net/gh/nahid5665/moviestream-addons@main/config.json"
+    }
+  ]
+}
