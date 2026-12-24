@@ -83,31 +83,32 @@ module.exports = async function (type, tmdbId, season, episode) {
     }
     if (!candidates.length) return [];
 
-    // 4. Resolve streams for each candidate (and its original-audio dub)
+    // 4. H5 web play first — this is the path that returns real streams
+    //    (the mobile play-info API currently hands back trap/promo URLs).
     var raw = [];
-    for (var ci = 0; ci < candidates.length && !raw.length; ci++) {
-      var subject = candidates[ci];
-      var subjectIds = [subject.subjectId];
-      try {
-        var detail = await apiCall(cfg, "GET", "/wefeed-mobile-bff/subject-api/get?subjectId=" + enc(subject.subjectId), null, token);
-        var dubs = (detail && detail.json && detail.json.data && detail.json.data.dubs) || [];
-        for (var di = 0; di < dubs.length; di++) {
-          if (dubs[di] && dubs[di].original === true && dubs[di].subjectId && subjectIds.indexOf(String(dubs[di].subjectId)) < 0) {
-            subjectIds.push(String(dubs[di].subjectId));
-          }
-        }
-      } catch (e) {}
-      for (var si = 0; si < subjectIds.length && !raw.length; si++) {
-        var got = await resolveSubjectStreams(cfg, token, subjectIds[si], isTv, seasonNum, episodeNum);
-        if (got && got.length) raw = raw.concat(got);
-      }
+    for (var hi = 0; hi < candidates.length && !raw.length; hi++) {
+      var h5 = await h5Play(cfg, candidates[hi].subjectId, isTv, seasonNum, episodeNum, WEB_DOMAINS);
+      if (h5 && h5.length) raw = raw.concat(h5);
     }
 
-    // 5. H5 web fallback (the app's getWebPlayInfo path)
+    // 5. Mobile API fallback (play-info/v2 + resource/v2) if H5 produced nothing
     if (!raw.length) {
-      for (var hi = 0; hi < candidates.length && !raw.length; hi++) {
-        var h5 = await h5Play(cfg, token, candidates[hi].subjectId, seasonNum, episodeNum, WEB_DOMAINS);
-        if (h5 && h5.length) raw = raw.concat(h5);
+      for (var ci = 0; ci < candidates.length && !raw.length; ci++) {
+        var subject = candidates[ci];
+        var subjectIds = [subject.subjectId];
+        try {
+          var detail = await apiCall(cfg, "GET", "/wefeed-mobile-bff/subject-api/get?subjectId=" + enc(subject.subjectId), null, token);
+          var dubs = (detail && detail.json && detail.json.data && detail.json.data.dubs) || [];
+          for (var di = 0; di < dubs.length; di++) {
+            if (dubs[di] && dubs[di].original === true && dubs[di].subjectId && subjectIds.indexOf(String(dubs[di].subjectId)) < 0) {
+              subjectIds.push(String(dubs[di].subjectId));
+            }
+          }
+        } catch (e) {}
+        for (var si = 0; si < subjectIds.length && !raw.length; si++) {
+          var got = await resolveSubjectStreams(cfg, token, subjectIds[si], isTv, seasonNum, episodeNum);
+          if (got && got.length) raw = raw.concat(got);
+        }
       }
     }
 
@@ -122,16 +123,18 @@ module.exports = async function (type, tmdbId, season, episode) {
       if (seen[key]) continue;
       seen[key] = true;
       var dur = normalizeDuration(s.duration);
+      var headers = s.headers || {
+        "User-Agent": cfg.userAgent,
+        "Referer": cfg.referer || "https://movieboxhd.net/",
+        "Origin": cfg.referer || "https://movieboxhd.net/"
+      };
+      if (s.signHeaderKey && s.cookie) headers[s.signHeaderKey] = s.cookie;
       var item = {
         url: s.url,
         quality: s.quality || "HD",
         provider: PROVIDER,
         format: s.format || formatOf(s.url, ""),
-        headers: {
-          "User-Agent": cfg.userAgent,
-          "Referer": cfg.referer || "https://movieboxhd.net/",
-          "Origin": cfg.referer || "https://movieboxhd.net/"
-        },
+        headers: headers,
         cookie: s.cookie || ""
       };
       all.push(item);
@@ -537,57 +540,51 @@ module.exports = async function (type, tmdbId, season, episode) {
   }
 
   // H5 web play-info fallback
-  async function h5Play(cfg, token, subjectId, season, episode, domains) {
-    var webUA = cfg.webUserAgent ||
-      "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36";
-    var list = (cfg.webDomains && cfg.webDomains.length) ? cfg.webDomains : domains;
-    for (var i = 0; i < list.length; i++) {
-      var domain = list[i];
-      try {
-        var detailUrl = domain + "/wefeed-h5api-bff/detail?subjectId=" + enc(subjectId);
-        var d = await h5Fetch(cfg, detailUrl, domain, webUA, null);
-        if (!d || d.status !== 200 || !d.json) continue;
-        var dd = d.json.data || {};
-        var detailPath = (dd.subject && dd.subject.detailPath) || dd.detailPath || "";
-        if (!detailPath) continue;
-
-        var playUrl = domain + "/wefeed-h5api-bff/subject/play?subjectId=" + enc(subjectId) +
-          "&se=" + season + "&ep=" + episode +
-          "&detailPath=" + enc(detailPath) +
-          "&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1";
-        var p = await h5Fetch(cfg, playUrl, domain, webUA, token);
-        if (p && p.status === 200 && p.json) {
-          var out = parseH5Streams(p.json);
-          if (out.length) return out;
-        }
-
-        // last resort: web page HTML may embed a media URL
-        var pageUrl = domain + "/spa/videoPlayPage/movies/" + String(detailPath).replace(/^\/+/, "") +
-          "?id=" + enc(subjectId) + "&type=/movie/detail&detailSe=" + season +
-          "&detailEp=" + episode + "&lang=en";
-        var pg = await h5Fetch(cfg, pageUrl, domain, webUA, token);
-        if (pg && pg.status === 200 && pg.text) {
-          var found = parseMediaUrlsFromText(pg.text);
-          if (found.length) return found;
-        }
-      } catch (e) {}
+  var _h5Aid = "";
+  function h5Aid() {
+    if (_h5Aid) return _h5Aid;
+    var s = "";
+    for (var i = 0; i < 36; i++) {
+      if (i === 8 || i === 13 || i === 18 || i === 23) s += "-";
+      else if (i === 14) s += "4";
+      else if (i === 19) s += "89ab".charAt(Math.floor(Math.random() * 4));
+      else s += "0123456789abcdef".charAt(Math.floor(Math.random() * 16));
     }
-    return [];
+    _h5Aid = s;
+    return s;
   }
 
-  async function h5Fetch(cfg, url, origin, webUA, token) {
-    var headers = {
+  function webClientToken() {
+    var e = Math.floor(Date.now() / 1000);
+    return e + "," + md5Str(String(e).split("").reverse().join(""));
+  }
+
+  function h5Headers(cfg, webUA, token, referer, isPlay) {
+    var h = {
       "User-Agent": webUA,
       "Accept": "application/json",
-      "Origin": origin,
-      "Referer": origin + "/",
-      "X-Client-Info": JSON.stringify({ timezone: "Asia/Kolkata", country: "IN" }),
+      "X-Client-Info": JSON.stringify({ timezone: cfg.timezone || "Asia/Calcutta" }),
       "X-Request-Lang": "en",
-      "x-vip-restrict": "0",
-      "x-no-high-risk-restrict": "0",
-      "x-source": "moviebox"
+      "X-No-High-Risk-Restrict": "0",
+      "X-Vip-Restrict": "1",
+      "x-u-aid": h5Aid(),
+      "x-fetc-url": "h5sec\u00a0",
+      "Accept-Language": "en-US,en;q=0.9"
     };
-    if (token) headers["Authorization"] = "Bearer " + token;
+    if (!isPlay) h["content-type"] = "application/json";
+    if (referer) {
+      h["Referer"] = referer;
+      h["Origin"] = "https://movieboxhd.net";
+      h["Sec-Fetch-Mode"] = "cors";
+      h["Sec-Fetch-Site"] = "same-origin";
+      h["Sec-Fetch-Dest"] = "empty";
+    }
+    if (token) h["Authorization"] = "Bearer " + token;
+    else h["X-Client-Token"] = webClientToken();
+    return h;
+  }
+
+  async function h5Fetch(cfg, url, headers) {
     var opts = { method: "GET", headers: headers };
     var sig = makeSignal(cfg.timeoutMs || 15000);
     if (sig) opts.signal = sig;
@@ -596,13 +593,74 @@ module.exports = async function (type, tmdbId, season, episode) {
       var text = await r.text();
       var json = null;
       try { json = JSON.parse(text); } catch (e) {}
-      return { status: r.status, text: text, json: json };
+      var hdrs = {};
+      try {
+        if (r.headers && typeof r.headers.forEach === "function") {
+          r.headers.forEach(function (v, k) { hdrs[String(k).toLowerCase()] = v; });
+        }
+      } catch (e) {}
+      return { status: r.status, text: text, json: json, headers: hdrs };
     } catch (e) {
       return null;
     }
   }
 
-  function parseH5Streams(json) {
+  async function h5Play(cfg, subjectId, isTv, season, episode, domains) {
+    var webUA = cfg.webUserAgent ||
+      "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36";
+    var list = (cfg.webDomains && cfg.webDomains.length) ? cfg.webDomains : domains;
+    var ordered = ["https://movieboxhd.net"];
+    for (var li = 0; li < list.length; li++) {
+      if (list[li] !== "https://movieboxhd.net" && ordered.indexOf(list[li]) < 0) ordered.push(list[li]);
+    }
+    var se = isTv ? (season > 0 ? season : 1) : 0;
+    var ep = isTv ? (episode > 0 ? episode : 1) : 0;
+    var pageType = isTv ? "/tv/detail" : "/movie/detail";
+
+    for (var i = 0; i < ordered.length; i++) {
+      var domain = ordered[i];
+      try {
+        var detailUrl = domain + "/wefeed-h5api-bff/detail?subjectId=" + enc(subjectId);
+        var d = await h5Fetch(cfg, detailUrl, h5Headers(cfg, webUA, null, "https://movieboxhd.net/", false));
+        if (!d || d.status !== 200 || !d.json) continue;
+        var dd = d.json.data || {};
+        var subject = dd.subject || {};
+        var detailPath = subject.detailPath || dd.detailPath || "";
+        if (!detailPath) continue;
+
+        var h5Token = "";
+        try {
+          if (d.headers["x-user"]) h5Token = (JSON.parse(d.headers["x-user"]).token) || "";
+        } catch (e) {}
+
+        var attempts = [{ sid: subjectId, dp: detailPath }];
+        var dubs = subject.dubs || [];
+        for (var di = 0; di < dubs.length; di++) {
+          var dub = dubs[di];
+          if (dub && dub.original === true && dub.subjectId && String(dub.subjectId) !== String(subjectId)) {
+            attempts.push({ sid: String(dub.subjectId), dp: dub.detailPath || detailPath });
+          }
+        }
+
+        for (var ai = 0; ai < attempts.length; ai++) {
+          var att = attempts[ai];
+          var pageUrl = domain + "/play/" + att.dp + "?id=" + enc(att.sid) + "&page_from=home&type=" + pageType;
+          var playUrl = domain + "/wefeed-h5api-bff/subject/play?subjectId=" + enc(att.sid) +
+            "&se=" + se + "&ep=" + ep +
+            "&detailPath=" + enc(att.dp) +
+            "&streamSignType=1";
+          var p = await h5Fetch(cfg, playUrl, h5Headers(cfg, webUA, h5Token, pageUrl, true));
+          if (p && p.status === 200 && p.json) {
+            var out = parseH5Streams(p.json, webUA, pageUrl);
+            if (out.length) return out;
+          }
+        }
+      } catch (e) {}
+    }
+    return [];
+  }
+
+  function parseH5Streams(json, webUA, pageUrl) {
     var out = [];
     var data = (json && json.data) || json || {};
     var arrays = [data.streams, data.dash, data.hls, data.list];
@@ -617,13 +675,23 @@ module.exports = async function (type, tmdbId, season, episode) {
         if (typeof it === "string") it = { url: it };
         var url = it.url || it.playUrl || it.src || it.resourceLink || "";
         if (!url) continue;
+        var cookie = it.signCookie || it.streamSignCookie || "";
+        var signKey = it.signHeaderKey || "";
+        var headers = {
+          "User-Agent": webUA,
+          "Referer": pageUrl,
+          "Origin": "https://movieboxhd.net"
+        };
+        if (signKey && cookie) headers[signKey] = cookie;
         out.push({
           url: url,
           quality: qualityFromRes(bestResolution(it)),
           format: formatOf(url, it.format),
           duration: it.duration,
           size: it.size,
-          cookie: it.signCookie || it.streamSignCookie || ""
+          cookie: cookie,
+          signHeaderKey: signKey,
+          headers: headers
         });
       }
     }
