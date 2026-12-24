@@ -5,10 +5,12 @@
 **Final link (paste in APK Settings → Addons):**
 
 ```
-https://cdn.jsdelivr.net/gh/nahid5665/moviestream-addons@main/addons/moviestream.js
+https://moviestream-addons.vercel.app/addons/moviestream-v3.js
 ```
 
-Vercel mirror: `https://moviestream-addons.vercel.app/addons/moviestream.js`
+Older mirrors (cached by some players):
+`https://moviestream-addons.vercel.app/addons/moviestream.js`
+`https://cdn.jsdelivr.net/gh/nahid5665/moviestream-addons@main/addons/moviestream.js`
 
 No video links are stored here. The addon fetches fresh signed
 `.m3u8` / `.mpd` / `.mp4` URLs (with `signCookie`) at play time.
