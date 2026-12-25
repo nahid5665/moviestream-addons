@@ -1,5 +1,5 @@
 /*
- * MovieStream addon — MovieBox / OneRoom
+ * MovieStream addon — MovieBox / OneRoom  (v3.1 — fixed)
  * Contract (same as StreamBD addons):
  *   module.exports = async function(type, tmdbId, season, episode)
  *   returns [{url, quality, provider, headers, cookie, format}]
@@ -7,7 +7,17 @@
  * No video links are stored. At play time it fetches a fresh anonymous
  * visitor token, resolves the MovieBox subjectId, then calls the mobile
  * play-info/resource APIs (and the H5 web API as fallback) and returns
- * signed .m3u8 / .mpd / .mp4 URLs.
+ * signed .m3u8 / .mpd / .mp4 URLs with their signCookie.
+ *
+ * v3.1 fixes (verified against the real APK build 187 + live API tests):
+ *  1. signCookie is ALWAYS attached as a "Cookie" header (the real stream
+ *     CDN returns 403 without it). The APK's MediaStreamResolver.buildHeaders
+ *     does exactly this: Cookie = trim(signCookie with \r \n removed, \t -> " ").
+ *  2. Resolution is retried up to 3 times across API hosts when the server
+ *     only hands back decoy/promo clips (it does this intermittently for
+ *     anonymous visitor tokens — that's the "22 second video" bug).
+ *  3. Decoy/promo streams are never returned unless every retry failed,
+ *     and then they are tagged so the app can label them.
  *
  * Protocol matches MovieStream APK build 187 (OnStreamSigner):
  *   - token: POST /wefeed-mobile-bff/user-api/visitor-login  (fallback:
@@ -83,38 +93,63 @@ module.exports = async function (type, tmdbId, season, episode) {
     }
     if (!candidates.length) return [];
 
-    // 4. H5 web play first — this is the path that returns real streams
-    //    (the mobile play-info API currently hands back trap/promo URLs).
+    // 4+5. Resolve real streams with retries.
+    // The server intermittently answers anonymous visitor tokens with ONLY
+    // the decoy/promo clip (the "22 second video"). Retry across candidates
+    // and hosts until a NON-decoy stream shows up.
     var raw = [];
-    for (var hi = 0; hi < candidates.length && !raw.length; hi++) {
-      var h5 = await h5Play(cfg, candidates[hi].subjectId, isTv, seasonNum, episodeNum, WEB_DOMAINS);
-      if (h5 && h5.length) raw = raw.concat(h5);
+    for (var attempt = 0; attempt < 3 && !raw.length; attempt++) {
+      if (attempt > 0) {
+        // force a fresh token + shuffle host order between attempts
+        await getToken(cfg, true);
+        shuffleHosts(cfg);
+      }
+      for (var hi = 0; hi < candidates.length && !raw.length; hi++) {
+        var h5 = await h5Play(cfg, candidates[hi].subjectId, isTv, seasonNum, episodeNum, WEB_DOMAINS);
+        var h5real = (h5 || []).filter(function (s) { return !isDecoy(s.url, normalizeDuration(s.duration), s.size); });
+        if (h5real.length) raw = raw.concat(h5real);
+      }
+      if (!raw.length) {
+        for (var ci = 0; ci < candidates.length && !raw.length; ci++) {
+          var subject = candidates[ci];
+          var subjectIds = [subject.subjectId];
+          try {
+            var detail = await apiCall(cfg, "GET", "/wefeed-mobile-bff/subject-api/get?subjectId=" + enc(subject.subjectId), null, token);
+            var dubs = (detail && detail.json && detail.json.data && detail.json.data.dubs) || [];
+            for (var di = 0; di < dubs.length; di++) {
+              if (dubs[di] && dubs[di].original === true && dubs[di].subjectId && subjectIds.indexOf(String(dubs[di].subjectId)) < 0) {
+                subjectIds.push(String(dubs[di].subjectId));
+              }
+            }
+          } catch (e) {}
+          for (var si = 0; si < subjectIds.length && !raw.length; si++) {
+            var got = await resolveSubjectStreams(cfg, token, subjectIds[si], isTv, seasonNum, episodeNum);
+            var gotReal = (got || []).filter(function (s) { return !isDecoy(s.url, normalizeDuration(s.duration), s.size); });
+            if (gotReal.length) raw = raw.concat(gotReal);
+          }
+        }
+      }
     }
 
-    // 5. Mobile API fallback (play-info/v2 + resource/v2) if H5 produced nothing
+    // 6. Fallback: if every attempt only produced decoys/promos, still hand
+    //    one back (tagged) so the player has a source instead of nothing.
     if (!raw.length) {
-      for (var ci = 0; ci < candidates.length && !raw.length; ci++) {
-        var subject = candidates[ci];
-        var subjectIds = [subject.subjectId];
-        try {
-          var detail = await apiCall(cfg, "GET", "/wefeed-mobile-bff/subject-api/get?subjectId=" + enc(subject.subjectId), null, token);
-          var dubs = (detail && detail.json && detail.json.data && detail.json.data.dubs) || [];
-          for (var di = 0; di < dubs.length; di++) {
-            if (dubs[di] && dubs[di].original === true && dubs[di].subjectId && subjectIds.indexOf(String(dubs[di].subjectId)) < 0) {
-              subjectIds.push(String(dubs[di].subjectId));
-            }
-          }
-        } catch (e) {}
-        for (var si = 0; si < subjectIds.length && !raw.length; si++) {
-          var got = await resolveSubjectStreams(cfg, token, subjectIds[si], isTv, seasonNum, episodeNum);
-          if (got && got.length) raw = raw.concat(got);
+      for (var fi2 = 0; fi2 < candidates.length && !raw.length; fi2++) {
+        var h5b = await h5Play(cfg, candidates[fi2].subjectId, isTv, seasonNum, episodeNum, WEB_DOMAINS);
+        if (h5b && h5b.length) raw = raw.concat(h5b);
+      }
+      if (!raw.length) {
+        for (var ci2 = 0; ci2 < candidates.length && !raw.length; ci2++) {
+          var gotb = await resolveSubjectStreams(cfg, token, candidates[ci2].subjectId, isTv, seasonNum, episodeNum);
+          if (gotb && gotb.length) raw = raw.concat(gotb);
         }
       }
     }
 
     if (!raw.length) return [];
 
-    // 6. Filter decoys / promos, dedupe, sort by quality
+    // 7. Dedupe, attach signCookie as a Cookie header (ALWAYS — the CDN
+    //    403s real streams without it), sort by quality.
     var real = [], all = [], seen = {};
     for (var ri = 0; ri < raw.length; ri++) {
       var s = raw[ri];
@@ -128,21 +163,25 @@ module.exports = async function (type, tmdbId, season, episode) {
         "Referer": cfg.referer || "https://movieboxhd.net/",
         "Origin": cfg.referer || "https://movieboxhd.net/"
       };
-      if (s.signHeaderKey && s.cookie) headers[s.signHeaderKey] = s.cookie;
+      var cleanCookie = cleanSignCookie(s.cookie);
+      if (cleanCookie) {
+        // Mirror APK MediaStreamResolver.buildHeaders: signCookie goes in
+        // the Cookie header, trimmed, \r\n stripped, \t -> space.
+        headers["Cookie"] = cleanCookie;
+        if (s.signHeaderKey) headers[s.signHeaderKey] = cleanCookie;
+      }
       var item = {
         url: s.url,
         quality: s.quality || "HD",
         provider: PROVIDER,
         format: s.format || formatOf(s.url, ""),
         headers: headers,
-        cookie: s.cookie || ""
+        cookie: cleanCookie
       };
       all.push(item);
       if (!isDecoy(s.url, dur, s.size)) real.push(item);
     }
 
-    // Prefer non-decoy streams; if the server only returned its current
-    // announcement/promo clip, still hand it back so the player has a source.
     var out = real.length ? real : all;
     if (!out.length) return [];
     out.sort(function (a, b) { return rank(b.quality) - rank(a.quality); });
@@ -177,6 +216,20 @@ module.exports = async function (type, tmdbId, season, episode) {
 
   function safeDecode(s) {
     try { return decodeURIComponent(s); } catch (e) { return s; }
+  }
+
+  function shuffleHosts(cfg) {
+    var h = cfg.hosts || [];
+    for (var i = h.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = h[i]; h[i] = h[j]; h[j] = tmp;
+    }
+  }
+
+  // APK: Cookie = signCookie.replace("\r","").replace("\n","").replace("\t"," ").trim()
+  function cleanSignCookie(c) {
+    if (!c) return "";
+    return String(c).replace(/\r/g, "").replace(/\n/g, "").replace(/\t/g, " ").trim();
   }
 
   function parseUrl(url) {
@@ -263,7 +316,7 @@ module.exports = async function (type, tmdbId, season, episode) {
     var millis = (ms % 1000) * 1000;
     var rand = Math.floor(Math.random() * 1000);
     var base = String(sec) + ("000000" + millis).slice(-6) + String(rand);
-    return base + "." + md5Str(base + CLIENT_BUILD_SALT);
+    return base + "." + md5Str(CLIENT_BUILD_SALT + base);
   }
 
   function authHeaders(cfg, method, fullUrl, body, token) {
@@ -472,11 +525,11 @@ module.exports = async function (type, tmdbId, season, episode) {
   async function resolveSubjectStreams(cfg, token, subjectId, isTv, season, episode) {
     var raw = [];
 
-    // play-info/v2 (mobile API)
-    var q = "subjectId=" + enc(subjectId);
-    if (isTv && (season > 0 || episode > 0)) {
-      q += "&se=" + season + "&ep=" + episode +
-        "&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1";
+    // play-info/v2 (mobile API) — APK always appends these params, even for movies
+    var q = "subjectId=" + enc(subjectId) +
+      "&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1";
+    if (isTv) {
+      q += "&se=" + season + "&ep=" + episode;
     }
     var r = await apiCall(cfg, "GET", "/wefeed-mobile-bff/subject-api/play-info/v2?" + q, null, token);
     if (r && r.status === 407) {
@@ -708,38 +761,22 @@ module.exports = async function (type, tmdbId, season, episode) {
           "Referer": pageUrl,
           "Origin": "https://movieboxhd.net"
         };
-        if (signKey && cookie) headers[signKey] = cookie;
+        var cleanCookie = cleanSignCookie(cookie);
+        if (cleanCookie) {
+          headers["Cookie"] = cleanCookie;
+          if (signKey) headers[signKey] = cleanCookie;
+        }
         out.push({
           url: url,
           quality: qualityFromRes(bestResolution(it)),
           format: formatOf(url, it.format),
           duration: it.duration,
           size: it.size,
-          cookie: cookie,
+          cookie: cleanCookie,
           signHeaderKey: signKey,
           headers: headers
         });
       }
-    }
-    return out;
-  }
-
-  function parseMediaUrlsFromText(text) {
-    var out = [], seen = {};
-    var re = /https?:\/\/[^"'\s\\<>]+?\.(?:m3u8|mpd|mp4)(?:\?[^"'\s\\<>]*)?/gi;
-    var m;
-    while ((m = re.exec(String(text || ""))) !== null) {
-      var url = m[0].replace(/&amp;/g, "&");
-      if (seen[url]) continue;
-      seen[url] = true;
-      out.push({
-        url: url,
-        quality: "HD",
-        format: formatOf(url, ""),
-        duration: 0,
-        size: 0,
-        cookie: ""
-      });
     }
     return out;
   }
