@@ -1,0 +1,45 @@
+{
+  "checkedAt": "2026-12-25T13:06:36.230Z",
+  "hosts": [
+    {
+      "host": "https://api6.aoneroom.com",
+      "ok": true,
+      "status": 403
+    },
+    {
+      "host": "https://api3.aoneroom.com",
+      "ok": true,
+      "status": 403
+    },
+    {
+      "host": "https://api5.aoneroom.com",
+      "ok": true,
+      "status": 403
+    },
+    {
+      "host": "https://api4.aoneroom.com",
+      "ok": true,
+      "status": 403
+    },
+    {
+      "host": "https://api4sg.aoneroom.com",
+      "ok": true,
+      "status": 403
+    },
+    {
+      "host": "https://api.inmoviebox.com",
+      "ok": true,
+      "status": 403
+    },
+    {
+      "host": "https://api7.aoneroom.com",
+      "ok": true,
+      "status": 403
+    },
+    {
+      "host": "https://apii.inmoviebox.com",
+      "ok": true,
+      "status": 403
+    }
+  ]
+}
