@@ -315,9 +315,15 @@ module.exports = async function (type, tmdbId, season, episode) {
       }
     }
 
-    // Resolve a streambox.one player page to its direct HLS (m3u8) URL.
+    // Resolve a streambox.one player page to a playable HLS URL.
     // The page carries data-gw (the media gateway origin) and data-default
-    // (the source id). The gateway serves the playlist at <gw>/stream/<src>.
+    // (the source id). The gateway's public <gw>/stream/<src> and
+    // <gw>/hls/<id>/master.m3u8 playlists are decoys (scrambled TS that mpv
+    // cannot decode). The real stream is an fMP4 HLS encrypted with a
+    // per-session WASM cipher: <gw>/c -> PoW -> <gw>/t -> {u, k} + cookie, then
+    // /i/* resources are decrypted client-side by the streambox player.
+    // The Vercel function /api/sb performs that handshake + decryption and
+    // rewrites the playlists through itself, so mpv gets plain HLS.
     async function resolveStreambox(pageUrl) {
       try {
         var html = await httpGetText(pageUrl, { "Accept": "text/html", "Referer": "https://streambox.one/" });
@@ -326,8 +332,8 @@ module.exports = async function (type, tmdbId, season, episode) {
         if (!gwM || !srcM) { dbg("streambox: gw=" + (gwM ? "yes" : "NO") + " src=" + (srcM ? "yes" : "NO") + " len=" + (html ? html.length : 0)); return ""; }
         var gw = gwM[1].replace(/\/+$/, "");
         var src = srcM[1];
-        var m3u8 = gw + "/stream/" + src;
-        dbg("streambox m3u8=" + m3u8);
+        var m3u8 = "https://moviestream-addons.vercel.app/api/sb?gw=" + encodeURIComponent(gw) + "&m=" + encodeURIComponent(src);
+        dbg("streambox proxy=" + m3u8);
         return m3u8;
       } catch (e) {
         dbg("resolveStreambox ERR: " + String(e && e.message || e).slice(0, 120));
