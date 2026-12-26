@@ -13,9 +13,11 @@
 // This function performs that handshake, decrypts playlists (master, variant,
 // audio) and fMP4 segments, and rewrites playlist URLs back through itself so
 // that mpv/ffmpeg can play the stream natively. Entry:
-//   /api/sb?gw=<gateway>&m=<source id>
-// Resource URLs handed to the player:
-//   /api/sb?u=<worker /i/ url>&k=<key b64url>&c=<cookie header>
+//   /api/sb/p.m3u8?gw=<gateway>&m=<source id>
+// Resource URLs handed to the player (extension-ed paths so ffmpeg's HLS
+// demuxer accepts them; vercel.json rewrites /api/sb/* -> /api/sb):
+//   /api/sb/p.m3u8?u=<worker /i/ playlist url>&k=<key b64url>&c=<cookie>
+//   /api/sb/s.mp4?u=<worker /i/ segment/map url>&k=<key b64url>&c=<cookie>
 //
 // The WebAssembly module below is the cipher/PoW routine from the public
 // streambox player (exports: buf, seedOf, open, solve, memory).
@@ -200,13 +202,78 @@ async function createStreamboxSession(gw, m) {
   throw new Error("session failed: " + lastErr);
 }
 
+function proxyPathFor(absUrl) {
+  let path = "";
+  try { path = new URL(absUrl).pathname.toLowerCase(); } catch (e) {}
+  if (/\.txt$/.test(path)) return "/api/sb/p.m3u8";
+  if (/\.ts$/.test(path)) return "/api/sb/s.ts";
+  return "/api/sb/s.mp4";
+}
+
 function proxifyUrl(rawUri, baseUrl, keyStr, cookie, origin) {
   let abs;
   try { abs = new URL(rawUri, baseUrl).toString(); } catch (e) { return rawUri; }
   if (!isAllowedWorkerResource(abs)) return abs;
-  return origin + "/api/sb?u=" + encodeURIComponent(abs) +
+  return origin + proxyPathFor(abs) + "?u=" + encodeURIComponent(abs) +
     "&k=" + encodeURIComponent(keyStr) +
     "&c=" + encodeURIComponent(cookie);
+}
+
+// Reduce the master playlist to one program: highest-bandwidth video variant
+// plus its default audio rendition. ffmpeg's HLS demuxer probes every program
+// in a master, which wastes requests and emits spurious probe warnings.
+function selectBestProgram(masterText) {
+  const lines = String(masterText).replace(/^\uFEFF/, "").split(/\r?\n/);
+  const head = [];
+  const audioByGroup = {};
+  const streams = [];
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t) continue;
+    if (t.indexOf("#EXT-X-MEDIA:") === 0) {
+      if (/TYPE=AUDIO/.test(t)) {
+        const gm = t.match(/GROUP-ID="([^"]*)"/);
+        const group = gm ? gm[1] : "";
+        if (!audioByGroup[group]) audioByGroup[group] = [];
+        audioByGroup[group].push(t);
+      }
+      continue;
+    }
+    if (t.indexOf("#EXT-X-STREAM-INF:") === 0) {
+      let j = i + 1;
+      while (j < lines.length && !lines[j].trim()) j++;
+      if (j < lines.length && !lines[j].trim().startsWith("#")) {
+        const bwM = t.match(/BANDWIDTH=(\d+)/);
+        const audM = t.match(/AUDIO="([^"]*)"/);
+        streams.push({
+          inf: t,
+          uri: lines[j].trim(),
+          bw: bwM ? parseInt(bwM[1], 10) : 0,
+          audio: audM ? audM[1] : ""
+        });
+        i = j;
+      }
+      continue;
+    }
+    if (t === "#EXTM3U" || t.indexOf("#EXT-X-VERSION") === 0 || t.indexOf("#EXT-X-INDEPENDENT-SEGMENTS") === 0) {
+      head.push(t);
+    }
+  }
+  if (!streams.length) return masterText;
+  streams.sort(function (a, b) { return b.bw - a.bw; });
+  const best = streams[0];
+  const out = ["#EXTM3U"];
+  for (let h = 0; h < head.length; h++) if (head[h] !== "#EXTM3U") out.push(head[h]);
+  const cands = audioByGroup[best.audio] || [];
+  if (cands.length) {
+    let pick = cands[0];
+    for (let c = 0; c < cands.length; c++) {
+      if (/DEFAULT=YES/.test(cands[c])) { pick = cands[c]; break; }
+    }
+    out.push(pick);
+  }
+  out.push(best.inf, best.uri);
+  return out.join("\n") + "\n";
 }
 
 function rewritePlaylist(text, baseUrl, keyStr, cookie, origin) {
@@ -355,7 +422,8 @@ module.exports = async function handler(req, res) {
     if (text.replace(/^\uFEFF/, "").trimStart().indexOf("#EXTM3U") !== 0) {
       return sendText(res, 502, "bad playlist");
     }
-    const rewritten = rewritePlaylist(text, sess.u, sess.k, sess.cookie, origin);
+    const masterText = selectBestProgram(text);
+    const rewritten = rewritePlaylist(masterText, sess.u, sess.k, sess.cookie, origin);
     return sendBuf(res, req, 200, { "Content-Type": "application/vnd.apple.mpegurl" }, Buffer.from(rewritten, "utf8"));
   } catch (e) {
     return sendText(res, 502, "sb proxy error: " + String((e && e.message) || e).slice(0, 160));

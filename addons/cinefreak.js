@@ -332,7 +332,7 @@ module.exports = async function (type, tmdbId, season, episode) {
         if (!gwM || !srcM) { dbg("streambox: gw=" + (gwM ? "yes" : "NO") + " src=" + (srcM ? "yes" : "NO") + " len=" + (html ? html.length : 0)); return ""; }
         var gw = gwM[1].replace(/\/+$/, "");
         var src = srcM[1];
-        var m3u8 = "https://moviestream-addons.vercel.app/api/sb?gw=" + encodeURIComponent(gw) + "&m=" + encodeURIComponent(src);
+        var m3u8 = "https://moviestream-addons.vercel.app/api/sb/p.m3u8?gw=" + encodeURIComponent(gw) + "&m=" + encodeURIComponent(src);
         dbg("streambox proxy=" + m3u8);
         return m3u8;
       } catch (e) {
