@@ -1,5 +1,15 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/cf.js": { "regions": ["iad1"], "maxDuration": 30 },
+    "api/cf-usw.js": { "regions": ["sfo1"], "maxDuration": 30 },
+    "api/cf-eu.js": { "regions": ["fra1"], "maxDuration": 30 },
+    "api/cf-sg.js": { "regions": ["sin1"], "maxDuration": 30 },
+    "api/cf-au.js": { "regions": ["syd1"], "maxDuration": 30 },
+    "api/cf-in.js": { "regions": ["bom1"], "maxDuration": 30 },
+    "api/cf-jp.js": { "regions": ["hnd1"], "maxDuration": 30 },
+    "api/cf-br.js": { "regions": ["gru1"], "maxDuration": 30 }
+  },
   "rewrites": [
     { "source": "/api/sb/(.*)", "destination": "/api/sb" }
   ],
